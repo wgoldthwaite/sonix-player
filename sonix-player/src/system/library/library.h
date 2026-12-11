@@ -293,6 +293,15 @@ typedef enum {
 							   // that have no year last -- which is why it is an
 							   // order of its own and not the one above read
 							   // backwards
+	LIBRARY_ORDER_TITLE,	   // a playlist by the titles its rows show, in the
+							   // collation's order; equal titles keep the
+							   // playlist's own order. Only the view changes:
+							   // the playlist itself is never rewritten
+	LIBRARY_ORDER_ARTIST,	   // a playlist by artist, each artist's entries by
+							   // title; a view only, like the one above
+	LIBRARY_ORDER_ARTIST_DESC, // the artists the other way round, each one's
+							   // entries still A-Z: an order of its own rather
+							   // than the one above read backwards
 } library_order_t;
 int library_for_each_ordered(library_list_t kind, library_filter_t filter, const char *value, library_order_t order,
 							 library_row_cb cb, void *user);
@@ -577,6 +586,13 @@ void library_index_describe(const library_index_t *ix, library_index_spec_t *out
 // -1 when it is not in this list. What a queue uses to keep its place when the
 // list underneath it has been rebuilt.
 int library_index_find_path(const library_index_t *ix, const char *path);
+
+// Where row `index` of a playlist handle sits in the playlist's own order, as
+// library_playlist_move() and library_playlist_remove_positions() count it:
+// the same number on a list in that order, another one on a list sorted or
+// reversed for viewing. -1 when it is not a playlist, `index` is out of range,
+// or the handle is stale.
+int library_index_playlist_position(const library_index_t *ix, int index);
 
 // The same for a name list -- albums, artists, album artists, genres -- by the
 // name a row of it carries. An album value with its key finds that record; a

@@ -2688,7 +2688,15 @@ static void list_sql(char *sql, size_t size, const char *select, library_list_t 
 		}
 		// A truncated statement is not a slower statement, it is a different
 		// one, so it is refused rather than run.
-		if (snprintf(sql, size, "SELECT %s FROM %s p WHERE " PLAYLIST_SHOWN " ORDER BY p.idx", select, quoted) >=
+		// By title is only ever a view: the rows keep their idx, and equal
+		// titles fall back on it so the same playlist always sorts the same way.
+		const char *by = order == LIBRARY_ORDER_TITLE ? PLAYLIST_TITLE " COLLATE listorder, p.idx"
+						 : order == LIBRARY_ORDER_ARTIST
+							 ? PLAYLIST_ARTIST " COLLATE listorder, " PLAYLIST_TITLE " COLLATE listorder, p.idx"
+						 : order == LIBRARY_ORDER_ARTIST_DESC
+							 ? PLAYLIST_ARTIST " COLLATE listorder DESC, " PLAYLIST_TITLE " COLLATE listorder, p.idx"
+							 : "p.idx";
+		if (snprintf(sql, size, "SELECT %s FROM %s p WHERE " PLAYLIST_SHOWN " ORDER BY %s", select, quoted, by) >=
 			(int)size) {
 			sql[0] = '\0';
 		}
@@ -3231,6 +3239,41 @@ int library_index_find_path(const library_index_t *ix, const char *path) {
 	pthread_mutex_unlock(&db_lock);
 
 	return position_of_row(ix, rowid);
+}
+
+int library_index_playlist_position(const library_index_t *ix, int index) {
+	if (!ix || ix->kind != LIBRARY_LIST_PLAYLIST || index < 0 || index >= ix->count) {
+		return -1;
+	}
+	// The playlist's own order, read either way round, is a sum.
+	if (ix->order != LIBRARY_ORDER_TITLE && ix->order != LIBRARY_ORDER_ARTIST &&
+		ix->order != LIBRARY_ORDER_ARTIST_DESC) {
+		return row_slot(ix, index);
+	}
+
+	// Sorted for viewing: the entries shown ahead of this one in idx order. One
+	// count over a playlist table, once per entry taken out.
+	char quoted[PLAYLIST_TABLE_MAX];
+	char sql[2 * PLAYLIST_TABLE_MAX + 192];
+	if (!playlist_table(ix->value, quoted, sizeof(quoted)) ||
+		snprintf(sql, sizeof(sql),
+				 "SELECT COUNT(*) FROM %s p WHERE " PLAYLIST_SHOWN " AND p.idx < (SELECT idx FROM %s WHERE rowid=?)",
+				 quoted, quoted) >= (int)sizeof(sql)) {
+		return -1;
+	}
+
+	pthread_mutex_lock(&db_lock);
+	int position = -1;
+	sqlite3_stmt *stmt = NULL;
+	if (db && ix->generation == generation[ix->domain] && sqlite3_prepare_v2(db, sql, -1, &stmt, NULL) == SQLITE_OK) {
+		sqlite3_bind_int64(stmt, 1, ix->rows[row_slot(ix, index)]);
+		if (sqlite3_step(stmt) == SQLITE_ROW) {
+			position = sqlite3_column_int(stmt, 0);
+		}
+		sqlite3_finalize(stmt);
+	}
+	pthread_mutex_unlock(&db_lock);
+	return position;
 }
 
 int library_index_find_name(const library_index_t *ix, const char *name) {

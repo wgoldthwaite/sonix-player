@@ -393,6 +393,21 @@ static unsigned sort_added_mask;
 // Which lists run by release year. Same shape again; a list is by year or by
 // date or by name, never two of them, and the direction bit says which way.
 static unsigned sort_year_mask;
+// How a playlist is shown: in its own order, that order upside down, or by
+// title or by artist either way. One choice for every playlist, and only ever a view: the
+// playlist -- and the .m3u it is backed up to -- keeps the order it was built
+// in, which is the order a drag in reorder mode rewrites.
+typedef enum {
+	PLAYLIST_SORT_OWN,
+	PLAYLIST_SORT_REVERSED,
+	PLAYLIST_SORT_TITLE_AZ,
+	PLAYLIST_SORT_TITLE_ZA,
+	PLAYLIST_SORT_ARTIST_AZ,
+	PLAYLIST_SORT_ARTIST_ZA,
+	PLAYLIST_SORT_CHOICES,
+} playlist_sort_t;
+static playlist_sort_t playlist_sort;
+
 // The disc button on an artist's own lists: on, an artist opened as a track
 // list -- from the search, or from the Artists list with Album view off --
 // opens as their records instead.
@@ -1646,8 +1661,10 @@ static void sel_remove_ask(panel_t *p) {
 	int n = p->sel_count;
 	if (p->kind == LIBRARY_LIST_PLAYLIST) {
 		remove_positions = malloc((size_t)n * sizeof(*remove_positions));
+		// Rows on screen, places in the playlist: the same numbers only while
+		// the playlist is shown in its own order.
 		for (int i = 0; remove_positions && i < n; i++) {
-			remove_positions[remove_count++] = p->sel[i].index;
+			remove_positions[remove_count++] = library_index_playlist_position(p->ix, p->sel[i].index);
 		}
 	} else {
 		remove_paths = calloc((size_t)n, sizeof(*remove_paths));
@@ -2450,6 +2467,21 @@ static void sort_icon_paint(panel_t *p) {
 	if (!p->sort_icon) {
 		return;
 	}
+	// A playlist's button opens its own menu, and is lit in the accent for as
+	// long as the list is shown in anything but its own order -- the state that
+	// sends a drag back to that order first (reorder_clicked_cb).
+	if (p->kind == LIBRARY_LIST_PLAYLIST) {
+		bool by_artist = playlist_sort == PLAYLIST_SORT_ARTIST_AZ || playlist_sort == PLAYLIST_SORT_ARTIST_ZA;
+		lv_image_set_src(p->sort_icon, by_artist								 ? &icon_artist
+									   : playlist_sort == PLAYLIST_SORT_TITLE_AZ ? &icon_sort_az
+									   : playlist_sort == PLAYLIST_SORT_TITLE_ZA ? &icon_sort_za
+																				 : &icon_arrow_down_up);
+		lv_obj_set_style_image_recolor(
+			p->sort_icon, playlist_sort != PLAYLIST_SORT_OWN ? theme()->accent : theme()->text_primary, 0);
+		return;
+	}
+	// Every other list leaves the colour to the shared icon style again.
+	lv_obj_remove_local_style_prop(p->sort_icon, LV_STYLE_IMAGE_RECOLOR, 0);
 	bool desc = sort_is_desc(p->kind);
 	if (sort_by_year(p)) {
 		lv_image_set_src(p->sort_icon, desc ? &icon_sort_year_desc : &icon_sort_year_asc);
@@ -2473,6 +2505,7 @@ static void index_theme_refresh(void) {
 			lv_obj_set_style_bg_color(panels[i]->index_hint, theme()->accent, 0);
 		}
 		reorder_icon_paint(panels[i]);
+		sort_icon_paint(panels[i]);
 	}
 }
 
@@ -2730,6 +2763,7 @@ static lv_obj_t *drop_line;
 
 static void row_bind(panel_t *p, row_t *row, int index);
 static void window_update(panel_t *p);
+static void reload_current(panel_t *p);
 
 // The ellipsis or the grip, and whether a drag on it scrolls the list.
 //
@@ -2914,6 +2948,14 @@ static void reorder_clicked_cb(lv_event_t *e) {
 	panel_t *p = lv_event_get_user_data(e);
 
 	drag_end();
+	// A drag moves an entry by its place in the playlist's own order, so the
+	// list goes back to that order before anything can be carried.
+	if (!p->reordering && p->kind == LIBRARY_LIST_PLAYLIST && playlist_sort != PLAYLIST_SORT_OWN) {
+		playlist_sort = PLAYLIST_SORT_OWN;
+		config_set_int("library", "playlist_sort", playlist_sort);
+		config_save();
+		reload_current(p);
+	}
 	p->reordering = !p->reordering;
 
 	if (p->reordering) {
@@ -3016,9 +3058,47 @@ static void sort_picked(void *user) {
 	reload_current(p);
 }
 
+static void playlist_sort_picked(void *user) {
+	panel_t *p = sort_menu_panel;
+	if (!p || p->kind != LIBRARY_LIST_PLAYLIST) {
+		return;
+	}
+	playlist_sort_t choice = (playlist_sort_t)(intptr_t)user;
+	if (choice == playlist_sort) {
+		return;
+	}
+	playlist_sort = choice;
+	config_set_int("library", "playlist_sort", playlist_sort);
+	config_save();
+	reload_current(p);
+}
+
+// A playlist's ways to be shown, ticked on the current one. Nothing is
+// written to the playlist: picking one only reopens the list in that order.
+static void playlist_sort_menu(panel_t *p, lv_obj_t *anchor) {
+	static const char *const labels[PLAYLIST_SORT_CHOICES] = {
+		[PLAYLIST_SORT_OWN] = "medialist_sort_playlist_order",
+		[PLAYLIST_SORT_REVERSED] = "medialist_sort_reversed",
+		[PLAYLIST_SORT_TITLE_AZ] = "medialist_sort_name_az",
+		[PLAYLIST_SORT_TITLE_ZA] = "medialist_sort_name_za",
+		[PLAYLIST_SORT_ARTIST_AZ] = "medialist_sort_artist_az",
+		[PLAYLIST_SORT_ARTIST_ZA] = "medialist_sort_artist_za",
+	};
+	popover_item_t items[PLAYLIST_SORT_CHOICES];
+	for (int i = 0; i < PLAYLIST_SORT_CHOICES; i++) {
+		items[i] = (popover_item_t){labels[i], playlist_sort_picked, (void *)(intptr_t)i, i == (int)playlist_sort};
+	}
+	sort_menu_panel = p;
+	popover_show(anchor, items, PLAYLIST_SORT_CHOICES);
+}
+
 static void sort_clicked_cb(lv_event_t *e) {
 	panel_t *p = lv_event_get_user_data(e);
 	if (!p) {
+		return;
+	}
+	if (p->kind == LIBRARY_LIST_PLAYLIST) {
+		playlist_sort_menu(p, lv_event_get_current_target(e));
 		return;
 	}
 	// A name list has one other way to run, so the button just flips to it: a
@@ -4957,7 +5037,8 @@ void medialist_open(const char *title, library_list_t kind, library_filter_t fil
 		want_play = false;
 	}
 
-	bool want_sort = sortable;
+	// A playlist has a menu of its own behind the same button (sort_clicked_cb).
+	bool want_sort = sortable || kind == LIBRARY_LIST_PLAYLIST;
 	bool want_reverse = kind == LIBRARY_LIST_FAVOURITES;
 	// A playlist is the only list whose order belongs to the user. Every other
 	// one comes back from the database in an order the database decides, and
@@ -5019,6 +5100,18 @@ void medialist_open(const char *title, library_list_t kind, library_filter_t fil
 	// database returns it oldest-starred first, and with the button on, the
 	// newest belongs on top.
 	bool desc = (sortable && sort_desc) || (kind == LIBRARY_LIST_FAVOURITES && fav_reversed);
+
+	// A playlist shown another way than its own: by title or by artist is a
+	// sort the query does. Reversed and title Z-A are lists read backwards;
+	// artist Z-A is an order of its own, so each artist's titles stay A-Z.
+	if (kind == LIBRARY_LIST_PLAYLIST) {
+		bool by_title = playlist_sort == PLAYLIST_SORT_TITLE_AZ || playlist_sort == PLAYLIST_SORT_TITLE_ZA;
+		order = by_title										 ? LIBRARY_ORDER_TITLE
+				: playlist_sort == PLAYLIST_SORT_ARTIST_AZ ? LIBRARY_ORDER_ARTIST
+				: playlist_sort == PLAYLIST_SORT_ARTIST_ZA ? LIBRARY_ORDER_ARTIST_DESC
+														   : LIBRARY_ORDER_DEFAULT;
+		desc = playlist_sort == PLAYLIST_SORT_REVERSED || playlist_sort == PLAYLIST_SORT_TITLE_ZA;
+	}
 
 	// Most played starts out empty for a reason of its own: nothing has been
 	// listened to long enough yet, not a library still to scan. Its note is
@@ -5196,6 +5289,8 @@ void medialist_init(gui_config_t *cfg) {
 	artist_records = config_get_int("library", "artist_records", 0) != 0;
 	load_view_settings();
 	fav_reversed = config_get_int("library", "fav_reversed", 0) != 0;
+	long pl_sort = config_get_int("library", "playlist_sort", PLAYLIST_SORT_OWN);
+	playlist_sort = pl_sort >= 0 && pl_sort < PLAYLIST_SORT_CHOICES ? (playlist_sort_t)pl_sort : PLAYLIST_SORT_OWN;
 
 	panel_names.screen = medialist_screen;
 	panel_tracks.screen = medialist_tracks_screen;
