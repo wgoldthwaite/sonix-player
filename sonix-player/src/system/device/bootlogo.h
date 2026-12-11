@@ -13,7 +13,9 @@
 //     theme:T,aA,cC
 //
 //   T  1 light, 2 dark
-//   A  the accent, 0-5, the index into theme.c's ACCENT_COLORS
+//   A  the accent, 0-5, the index into theme.c's ACCENT_COLORS, or 6 for the
+//      mono theme (BOOTLOGO_ACCENT_MONO), which has no accent and a logo of
+//      its own
 //   C  1 when BOOTLOGO_CUSTOM_FILE is the logo to show
 //
 // The first seven bytes are the stock firmware's own marker, which its script
@@ -24,6 +26,9 @@
 // The marker is written with the stock tools, `flash_erase` on the block and
 // `nandwrite` of one page, on a thread of its own, and only when it differs
 // from what is on the flash: NAND has a finite number of erase cycles.
+
+// The accent the mono theme passes: its logo is dark-theme-mono.jpeg.
+#define BOOTLOGO_ACCENT_MONO 6
 
 // The user's own logo, on the userdata partition.
 #define BOOTLOGO_CUSTOM_FILE "/usr/data/bootlogo.jpeg"

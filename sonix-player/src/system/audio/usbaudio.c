@@ -500,6 +500,14 @@ void usbaudio_apply_volume(int percent) {
 	bool mute = percent == 0;
 	long target = mute ? 0 : alsa_volume_gain_db100(percent);
 
+#ifdef HOST_BUILD
+	// On the simulator the "DAC" is the computer's own headphone adapter or
+	// sound card: all of the volume goes on the samples, and the hardware
+	// control is left where its owner put it rather than pushed to full.
+	swvolume_set_usb_gain(target, mute);
+	return;
+#endif
+
 	if (!volume_control[0] || volume_max <= volume_min) {
 		swvolume_set_usb_gain(target, mute);
 		return;

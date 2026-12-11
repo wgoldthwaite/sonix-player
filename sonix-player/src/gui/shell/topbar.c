@@ -899,7 +899,7 @@ void topbar_init(gui_config_t *cfg) {
 	vol_label = lv_label_create(container_left);
 	lv_label_set_text(vol_label, "--");
 	lv_obj_add_style(vol_label, &theme_style_text, 0);
-	lv_obj_set_style_text_font(vol_label, &font_ui_24, 0);
+	lv_obj_set_style_text_font(vol_label, &font_ui_bar, 0);
 
 	// The jack indicator: appears when headphones are plugged in, theme-coloured
 	// for the 3.5 mm jack and gold for the 4.4 mm balanced one.
@@ -966,7 +966,7 @@ void topbar_init(gui_config_t *cfg) {
 	lv_label_set_text(bat_label, "--%");
 	topbar_set_battery_percent(config_get_int("screen", "battery_percent", 1) != 0);
 	lv_obj_add_style(bat_label, &theme_style_text, 0);
-	lv_obj_set_style_text_font(bat_label, &font_ui_24, 0);
+	lv_obj_set_style_text_font(bat_label, &font_ui_bar, 0);
 
 	// The battery indicator is stacked fill first, shell over it, charging bolt
 	// above both. The cavity is sized by scaling both edges and taking the
@@ -1008,7 +1008,7 @@ void topbar_init(gui_config_t *cfg) {
 	lv_obj_set_hidden(bat_bolt, true);
 
 	// Clock, centred on the bar and independent of everything around it.
-	clock_label = clocklabel_create(top_bar, &font_ui_24, 24, &font_ui_14, 14);
+	clock_label = clocklabel_create(top_bar, &font_ui_bar, 24, &font_ui_14, 14);
 	lv_obj_add_style(clock_label, &theme_style_text, 0);
 	lv_obj_align(clock_label, LV_ALIGN_CENTER, 0, 0);
 	topbar_refresh_clock();

@@ -5,8 +5,9 @@
 
 #include "lvgl/lvgl.h"
 
-// The handful of colours the whole UI is built from. Two presets (dark and
-// light) live in theme.c; everything on screen pulls from the active one.
+// The handful of colours the whole UI is built from. Three presets (dark,
+// light and mono) live in theme.c; everything on screen pulls from the active
+// one.
 typedef struct {
 	lv_color_t screen_bg;	   // page background
 	lv_color_t surface;		   // list rows, cards
@@ -79,7 +80,16 @@ int theme_get_accent(void);
 void theme_set_accent(int index);
 
 // Picks a specific theme rather than flipping; no-op when already active.
+// Leaves mono when it is on.
 void theme_set_dark(bool dark);
+
+// Mono (Appearance > Theme > Mono): the look of the CrazyBit Mono theme for
+// Rockbox on the iPod classic. Black and white only, pixel fonts, square
+// corners, and whatever is pressed drawn inverted. Over dark and light rather
+// than beside them: turning it off goes back to whichever of the two was
+// chosen. Persists in the config. See monodraw.h for what it does to drawing.
+bool theme_is_mono(void);
+void theme_set_mono(bool on);
 
 // The dynamic tint (Appearance > Dynamic tint): the neutral colours --
 // backgrounds, cards, the status bar -- borrow the accent's hue, the way

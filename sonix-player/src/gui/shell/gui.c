@@ -569,6 +569,17 @@ static void volume_async_cb(void *user_data) {
 // level themselves, so across the bridge like the key above.
 void gui_notify_volume(int percent) { gui_post(volume_async_cb, (void *)(intptr_t)percent); }
 
+// Written on the UI thread, read on the key threads: one byte, no lock.
+static volatile bool volume_scrolls;
+
+bool gui_volume_scrolls(void) { return __atomic_load_n(&volume_scrolls, __ATOMIC_RELAXED); }
+
+void gui_set_volume_scrolls(bool on) { __atomic_store_n(&volume_scrolls, on, __ATOMIC_RELAXED); }
+
+static void scroll_async_cb(void *user_data) { medialist_key_scroll((int)(intptr_t)user_data); }
+
+void gui_notify_scroll(int dir) { gui_post(scroll_async_cb, (void *)(intptr_t)dir); }
+
 static void power_menu_async_cb(void *unused) {
 	(void)unused;
 	powermenu_show();

@@ -19,9 +19,13 @@ lv_obj_t *appearance_screen;
 
 static lv_obj_t *btn_dark;
 static lv_obj_t *btn_light;
+static lv_obj_t *btn_mono;
 static lv_obj_t *btn_clock[4]; // left / centre / right / hidden
 static lv_obj_t *btn_accent[THEME_ACCENT_COUNT]; // the coloured circles
 static lv_obj_t *tint_toggle;
+// What only means something with colour, hidden in mono: the accent's card,
+// the tint's row and its note.
+static lv_obj_t *colour_only[3];
 static lv_obj_t *battery_percent_toggle;
 static lv_obj_t *statusbar_always_toggle;
 static lv_obj_t *rounded_corners_toggle;
@@ -77,19 +81,30 @@ static void text_size_cb(lv_event_t *e) {
 	refresh_text_size_pills();
 }
 
-// Paints the pair: the active choice is the filled accent button, the other a
-// quiet neutral, like libadwaita's suggested-action beside a regular button.
+// Paints the three: the active choice is the filled accent button, the others
+// a quiet neutral, like libadwaita's suggested-action beside a regular button.
 static void refresh_buttons(void) {
-	bool dark = theme_is_dark();
-
-	lv_obj_t *on = dark ? btn_dark : btn_light;
-	lv_obj_t *off = dark ? btn_light : btn_dark;
-
-	lv_obj_set_style_bg_color(on, theme()->accent, 0);
-	lv_obj_set_style_text_color(lv_obj_get_child(on, 0), lv_color_white(), 0);
-
-	lv_obj_set_style_bg_color(off, theme()->surface_pressed, 0);
-	lv_obj_set_style_text_color(lv_obj_get_child(off, 0), theme()->text_primary, 0);
+	lv_obj_t *on = theme_is_mono() ? btn_mono : theme_is_dark() ? btn_dark : btn_light;
+	lv_obj_t *all[] = {btn_dark, btn_light, btn_mono};
+	for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
+		lv_obj_t *btn = all[i];
+		if (btn == on) {
+			lv_obj_set_style_bg_color(btn, theme()->accent, 0);
+			lv_obj_set_style_text_color(lv_obj_get_child(btn, 0), lv_color_white(), 0);
+		} else {
+			// Mono's pressed colour is white, which would fill every pill.
+			lv_obj_set_style_bg_color(btn, theme_is_mono() ? theme()->screen_bg : theme()->surface_pressed, 0);
+			lv_obj_set_style_text_color(lv_obj_get_child(btn, 0), theme()->text_primary, 0);
+		}
+		// In mono the quiet ones are outlined, the way Rockbox boxes a label.
+		lv_obj_set_style_border_width(btn, theme_is_mono() && btn != on ? 2 : 0, 0);
+		lv_obj_set_style_border_color(btn, theme()->text_primary, 0);
+	}
+	for (size_t i = 0; i < sizeof(colour_only) / sizeof(colour_only[0]); i++) {
+		if (colour_only[i]) {
+			lv_obj_set_hidden(colour_only[i], theme_is_mono());
+		}
+	}
 }
 
 // The active circle wears a ring in the text colour; the rest sit flat.
@@ -169,20 +184,27 @@ static lv_obj_t *make_clock_choice(lv_obj_t *parent, const char *text, int pos) 
 	return btn;
 }
 
+// The choices, as the buttons carry them.
+enum { CHOICE_DARK, CHOICE_LIGHT, CHOICE_MONO };
+
 static void pick_cb(lv_event_t *e) {
-	bool dark = (bool)(uintptr_t)lv_event_get_user_data(e);
-	theme_set_dark(dark);
+	int choice = (int)(uintptr_t)lv_event_get_user_data(e);
+	if (choice == CHOICE_MONO) {
+		theme_set_mono(true);
+	} else {
+		theme_set_dark(choice == CHOICE_DARK);
+	}
 	refresh_buttons();
 }
 
-static lv_obj_t *make_choice(lv_obj_t *parent, const char *text, bool dark) {
+static lv_obj_t *make_choice(lv_obj_t *parent, const char *text, int choice) {
 	lv_obj_t *btn = lv_btn_create(parent);
 	lv_obj_set_size(btn, LV_SIZE_CONTENT, 64);
-	lv_obj_set_style_pad_hor(btn, 34, 0);
+	lv_obj_set_style_pad_hor(btn, 26, 0);
 	lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0); // Adwaita pill button
 	lv_obj_set_style_shadow_width(btn, 0, 0);
 	lv_obj_set_style_border_width(btn, 0, 0);
-	lv_obj_add_event_cb(btn, pick_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)dark);
+	lv_obj_add_event_cb(btn, pick_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)choice);
 
 	lv_obj_t *label = lv_label_create(btn);
 	lv_label_set_text(label, tr(text));
@@ -195,7 +217,7 @@ static lv_obj_t *make_choice(lv_obj_t *parent, const char *text, bool dark) {
 void appearance_init(gui_config_t *cfg) {
 	lv_obj_t *container = settingsrow_page(appearance_screen, cfg, "appearance");
 
-	// One tall card: the option's name on top, the two choices under it.
+	// One tall card: the option's name on top, the three choices under it.
 	lv_obj_t *card = lv_obj_create(container);
 	lv_obj_set_width(card, lv_pct(100));
 	lv_obj_set_height(card, LV_SIZE_CONTENT);
@@ -224,8 +246,9 @@ void appearance_init(gui_config_t *cfg) {
 	lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
-	btn_dark = make_choice(row, "appearance_dark", true);
-	btn_light = make_choice(row, "appearance_light", false);
+	btn_dark = make_choice(row, "appearance_dark", CHOICE_DARK);
+	btn_light = make_choice(row, "appearance_light", CHOICE_LIGHT);
+	btn_mono = make_choice(row, "appearance_mono", CHOICE_MONO);
 
 	// A second card: where the clock sits in the status bar.
 	lv_obj_t *clock_card = lv_obj_create(container);
@@ -267,6 +290,7 @@ void appearance_init(gui_config_t *cfg) {
 
 	// A third card: the accent colour, as a row of coloured circles.
 	lv_obj_t *accent_card = lv_obj_create(container);
+	colour_only[0] = accent_card;
 	lv_obj_set_width(accent_card, lv_pct(100));
 	lv_obj_set_height(accent_card, LV_SIZE_CONTENT);
 	lv_obj_add_style(accent_card, &theme_style_card, 0);
@@ -301,7 +325,7 @@ void appearance_init(gui_config_t *cfg) {
 
 	// Straight under the accent, because it is what the tint is made from: the
 	// same hue carried across the backgrounds, the cards and the status bar.
-	settingsrow_toggle(container, "appearance_dynamic_tint", &tint_toggle, dynamic_tint_cb);
+	colour_only[1] = settingsrow_toggle(container, "appearance_dynamic_tint", &tint_toggle, dynamic_tint_cb);
 	if (theme_dynamic_tint()) {
 		lv_obj_add_state(tint_toggle, LV_STATE_CHECKED);
 	}
@@ -312,6 +336,7 @@ void appearance_init(gui_config_t *cfg) {
 	lv_obj_add_style(tint_note, &theme_style_text_dim, 0);
 	lv_obj_set_style_text_font(tint_note, &font_ui_22, 0);
 	lv_label_set_text(tint_note, tr("appearance_dynamic_tint_note"));
+	colour_only[2] = tint_note;
 
 	// The picture shown while the player boots, which follows the theme and
 	// the accent unless one of the user's own is chosen.

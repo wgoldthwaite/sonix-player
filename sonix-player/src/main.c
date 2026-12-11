@@ -63,6 +63,7 @@
 #include "src/system/library/playlists.h"
 #include "src/system/device/power.h"
 #include "src/system/streaming/radio.h"
+#include "src/system/audio/bootchime.h"
 #include "src/system/device/screenshot.h"
 #include "src/system/device/sysinfo.h"
 #include "src/system/net/tls.h"
@@ -85,6 +86,113 @@ static void host_shot_poll_cb(lv_timer_t *timer) {
 		remove("/tmp/sonix/shot");
 		screenshot_request();
 	}
+}
+
+// A finger for scripts, beside the mouse: lines written to /tmp/sonix/touch
+// are played on a pointer of their own, so the interface can be driven with no
+// window to click in (SDL_VIDEODRIVER=offscreen). One command a line:
+//
+//   tap X Y                 press and release
+//   press X Y               press and stay down -- for a picture of a press
+//   release                 lift the finger wherever it is
+//   drag X1 Y1 X2 Y2 [MS]   press, slide over MS (default 300), release
+//   key K                   press and release a button by its key (p, u, i,
+//                           b, n, m; see HOST_BUTTONS)
+//   hold K MS               press it, keep it down MS, let go
+//   wait MS                 do nothing for a while
+//
+// The file is read and removed as a whole; a new one queues behind what is
+// still playing.
+#define SCRIPT_STEP_MS 20
+#define SCRIPT_MAX_STEPS 512
+
+typedef struct {
+	int16_t x, y;
+	bool pressed;
+	int key;	   // a button to press or release on this step, 0 for none
+	bool key_down;
+} script_step_t;
+
+static int host_button_code(char key);
+
+static script_step_t script_steps[SCRIPT_MAX_STEPS];
+static int script_head, script_tail;
+static script_step_t script_now;
+
+static void script_push(int x, int y, bool pressed, int ms) {
+	for (int i = 0; i < (ms + SCRIPT_STEP_MS - 1) / SCRIPT_STEP_MS || i == 0; i++) {
+		int next = (script_tail + 1) % SCRIPT_MAX_STEPS;
+		if (next == script_head) {
+			return; // full: the rest of the script is dropped
+		}
+		script_steps[script_tail] = (script_step_t){(int16_t)x, (int16_t)y, pressed, 0, false};
+		script_tail = next;
+	}
+}
+
+// A button on a step of its own, the finger left where it is.
+static void script_push_key(int code, bool down, int ms) {
+	script_push(script_now.x, script_now.y, script_now.pressed, ms);
+	int last = (script_tail + SCRIPT_MAX_STEPS - 1) % SCRIPT_MAX_STEPS;
+	int first = (last - (ms + SCRIPT_STEP_MS - 1) / SCRIPT_STEP_MS + 1 + SCRIPT_MAX_STEPS) % SCRIPT_MAX_STEPS;
+	script_steps[first].key = code;
+	script_steps[first].key_down = down;
+}
+
+static void script_poll_cb(lv_timer_t *timer) {
+	(void)timer;
+	FILE *f = fopen("/tmp/sonix/touch", "r");
+	if (f) {
+		char line[128];
+		while (fgets(line, sizeof(line), f)) {
+			int x1, y1, x2, y2, ms = 300;
+			int n;
+			if (sscanf(line, "tap %d %d", &x1, &y1) == 2) {
+				script_push(x1, y1, true, 80);
+				script_push(x1, y1, false, SCRIPT_STEP_MS);
+			} else if (sscanf(line, "press %d %d", &x1, &y1) == 2) {
+				script_push(x1, y1, true, SCRIPT_STEP_MS);
+			} else if (strncmp(line, "release", 7) == 0) {
+				script_push(script_now.x, script_now.y, false, SCRIPT_STEP_MS);
+			} else if ((n = sscanf(line, "drag %d %d %d %d %d", &x1, &y1, &x2, &y2, &ms)) >= 4) {
+				int steps = LV_MAX(ms / SCRIPT_STEP_MS, 2);
+				for (int i = 0; i <= steps; i++) {
+					script_push(x1 + (x2 - x1) * i / steps, y1 + (y2 - y1) * i / steps, true, SCRIPT_STEP_MS);
+				}
+				script_push(x2, y2, false, SCRIPT_STEP_MS);
+			} else if (sscanf(line, "hold %*c %d", &ms) == 1) {
+				int code = host_button_code(line[5]);
+				if (code) {
+					script_push_key(code, true, ms);
+					script_push_key(code, false, SCRIPT_STEP_MS);
+				}
+			} else if (strncmp(line, "key ", 4) == 0) {
+				int code = host_button_code(line[4]);
+				if (code) {
+					script_push_key(code, true, 80);
+					script_push_key(code, false, SCRIPT_STEP_MS);
+				}
+			} else if (sscanf(line, "wait %d", &ms) == 1) {
+				script_push(script_now.x, script_now.y, script_now.pressed, ms);
+			}
+		}
+		fclose(f);
+		remove("/tmp/sonix/touch");
+	}
+	if (script_head != script_tail) {
+		script_now = script_steps[script_head];
+		script_head = (script_head + 1) % SCRIPT_MAX_STEPS;
+		if (script_now.key) {
+			input_host_button(script_now.key, script_now.key_down);
+		}
+	}
+}
+
+static void script_read_cb(lv_indev_t *indev, lv_indev_data_t *data) {
+	(void)indev;
+	data->point.x = script_now.x;
+	data->point.y = script_now.y;
+	data->state = script_now.pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 #endif
 
@@ -1114,6 +1222,15 @@ static const struct {
 	{SDLK_b, KEY_NEXTSONG},		{SDLK_n, KEY_PLAYPAUSE},	{SDLK_m, KEY_PREVIOUSSONG},
 };
 
+static int host_button_code(char key) {
+	for (size_t i = 0; i < sizeof(HOST_BUTTONS) / sizeof(HOST_BUTTONS[0]); i++) {
+		if (HOST_BUTTONS[i].key == (SDL_Keycode)key) {
+			return HOST_BUTTONS[i].code;
+		}
+	}
+	return 0;
+}
+
 static int host_key_watch(void *userdata, SDL_Event *event) {
 	(void)userdata;
 	if (event->type != SDL_KEYDOWN && event->type != SDL_KEYUP) {
@@ -1157,6 +1274,13 @@ static lv_display_t *init_host_display(void) {
 		lv_indev_set_display(mouse, disp);
 		tune_pointer(mouse);
 	}
+
+	// The scripted finger (see script_poll_cb).
+	lv_indev_t *script = lv_indev_create();
+	lv_indev_set_type(script, LV_INDEV_TYPE_POINTER);
+	lv_indev_set_read_cb(script, script_read_cb);
+	lv_indev_set_display(script, disp);
+	tune_pointer(script);
 
 	host_display = disp;
 
@@ -1954,6 +2078,14 @@ int main(int argc, char **argv) {
 	// device the framebuffer answers that question itself and this is read for
 	// the update file's name, the converter's name and the serial number.
 	sysinfo_load();
+	// The R1 has no previous key: until the Buttons page says otherwise, a
+	// double press of play goes back a track. One-flank players only -- the
+	// R3 Pro II has a previous key, and its play key would wait on the double
+	// click for nothing.
+	const sysinfo_model_t *model = sysinfo_model();
+	if (model && model->one_flank) {
+		keymap_default_double(KEYMAP_BTN_PLAY, KEYMAP_ACTION_PREV);
+	}
 
 	// The streaming services' application keys, and Qobuz with them. Before
 	// the GUI builds its pages, because the Qobuz page is drawn one way or
@@ -2293,6 +2425,7 @@ int main(int argc, char **argv) {
 
 #ifdef HOST_BUILD
 	lv_timer_create(host_shot_poll_cb, 200, NULL); // see host_shot_poll_cb
+	lv_timer_create(script_poll_cb, SCRIPT_STEP_MS, NULL);
 #endif
 
 	// The media player bluez shows to the headphones. After gui_init, because
@@ -2392,6 +2525,9 @@ int main(int argc, char **argv) {
 	// not opened) poll() on a negative fd is exactly a timed sleep, and the
 	// bridge timer polls fast in that case.
 	watchdog_start();
+
+	// Up: a ding for a player started in a pocket.
+	bootchime_play();
 
 	printf("Entering main event loop...\n");
 	while (running) {

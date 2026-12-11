@@ -56,6 +56,15 @@ extern lv_font_t font_ui_36_bold;
 extern lv_font_t font_ui_64_bold;
 extern lv_font_t font_ui_72; // the screensaver's clock, nothing else is this big
 
+// The status bar's numbers: the volume, the battery and the clock. font_ui_24
+// everywhere but in mono, where the bar keeps to the small step like the iPod
+// theme's.
+extern lv_font_t font_ui_bar;
+
+// The mono theme's dot-matrix face (Square Dot, all capitals), for the title
+// on the player. Only filled while mono is on; font_ui_32 otherwise.
+extern lv_font_t font_mono_dots;
+
 // Loads the faces and fills the objects above. Must run after lv_init() (it
 // uses LVGL's FreeType binding) and before the first widget is created.
 // Returns false when the default face could not be opened at all -- nothing
@@ -75,6 +84,13 @@ bool fonts_large_text(void);
 // again. Does not touch the config. False, changing nothing, when the faces
 // cannot be opened at the new sizes.
 bool fonts_set_large_text(bool large);
+
+// The mono theme's pixel faces (pixfont.h) in place of the regular ones, every
+// size moved to a whole multiple of the pixel grid so no pixel is drawn
+// blurred. Lays the pages out again the same way as the text size does. False,
+// changing nothing, when the faces behind them cannot be opened.
+bool fonts_set_mono(bool mono);
+bool fonts_mono(void);
 
 // Called after every such switch, for a page that worked something out from a
 // font when it was built and has to work it out again.

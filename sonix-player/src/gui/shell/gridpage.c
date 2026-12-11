@@ -10,12 +10,31 @@
 #include "src/gui/shell/settingsrow.h"
 #include "src/gui/shell/switcher.h"
 #include "src/gui/shell/icons.h"
+#include "src/gui/shell/monoicons.h"
 #include "src/gui/shell/theme.h"
 #include "src/system/core/lang.h"
 #include "src/system/device/usb.h"
 
 #define GRID_GAP 14
 #define TILE_RADIUS 12 // Adwaita card radius
+
+// In the mono theme a tiled page is a Rockbox menu instead: one row per entry,
+// the 1-bit icon and the name on a line, and the row drawn inverted while it
+// is pressed. The tiles are the same objects laid out the other way, so the
+// pages that build them do not know. A row is the iPod menu's line at the R1's
+// density.
+#define MONO_ROW_HEIGHT 72
+
+// Every grid built here, for laying them out again when mono comes or goes.
+#define MAX_GRIDS 16
+static struct {
+	lv_obj_t *grid;
+	gui_config_t *cfg;
+	int columns;
+	int rows;
+	bool clear_corner_buttons;
+} grids[MAX_GRIDS];
+static int grid_count;
 
 static void unavailable_cb(lv_event_t *e) {
 	if (player_sheet_drag_active() || switcher_back_drag_active() || coverflow_drag_active()) {
@@ -53,16 +72,54 @@ void gridpage_set_tile(lv_obj_t *grid, int index, const lv_image_dsc_t *icon, co
 		return;
 	}
 	if (icon) {
-		lv_image_set_src(lv_obj_get_child(tile, TILE_ICON_CHILD), icon);
+		// The coloured picture is what the tile remembers; in mono it is drawn
+		// as the Rockbox icon standing in for it.
+		lv_obj_set_user_data(tile, (void *)icon);
+		lv_image_set_src(lv_obj_get_child(tile, TILE_ICON_CHILD), theme_is_mono() ? monoicons_for(icon) : icon);
 	}
 	if (label) {
 		lv_label_set_text(lv_obj_get_child(tile, TILE_LABEL_CHILD), tr(label));
 	}
 }
 
+// A tile as a tile, `width` by `height`, or in mono as a menu row.
+static void lay_out_tile(lv_obj_t *tile, int width, int height) {
+	lv_obj_t *icon = lv_obj_get_child(tile, TILE_ICON_CHILD);
+	lv_obj_t *label = lv_obj_get_child(tile, TILE_LABEL_CHILD);
+	const lv_image_dsc_t *picture = lv_obj_get_user_data(tile);
+	if (theme_is_mono()) {
+		lv_obj_set_size(tile, lv_pct(100), MONO_ROW_HEIGHT);
+		lv_obj_set_flex_flow(tile, LV_FLEX_FLOW_ROW);
+		lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+		lv_obj_set_style_pad_hor(tile, 12, 0);
+		lv_obj_set_style_pad_ver(tile, 0, 0);
+		lv_obj_set_style_pad_gap(tile, 16, 0);
+		lv_image_set_src(icon, monoicons_for(picture));
+		lv_obj_add_style(icon, &theme_style_icon, 0);
+		lv_obj_set_style_text_font(label, &font_ui_28, 0);
+		lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
+		lv_label_set_long_mode(label, LV_LABEL_LONG_DOT);
+		lv_obj_set_width(label, 0);
+		lv_obj_set_flex_grow(label, 1);
+		return;
+	}
+	lv_obj_set_size(tile, width, height);
+	lv_obj_set_flex_flow(tile, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_all(tile, 8, 0);
+	lv_obj_set_style_pad_gap(tile, 8, 0);
+	lv_image_set_src(icon, picture);
+	lv_obj_remove_style(icon, &theme_style_icon, 0);
+	lv_obj_set_style_text_font(label, &font_ui_24_bold, 0);
+	lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+	lv_label_set_long_mode(label, LV_LABEL_LONG_WRAP);
+	lv_obj_set_flex_grow(label, 0);
+	lv_obj_set_width(label, lv_pct(100));
+}
+
 static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int width, int height) {
 	lv_obj_t *tile = lv_btn_create(grid);
-	lv_obj_set_size(tile, width, height);
+	lv_obj_set_user_data(tile, (void *)entry->icon);
 	lv_obj_add_style(tile, &theme_style_card, 0);
 	lv_obj_add_style(tile, &theme_style_card_pressed, LV_STATE_PRESSED);
 	lv_obj_set_style_radius(tile, TILE_RADIUS, 0);
@@ -73,9 +130,6 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int width, int h
 	// page has to be draggable, not just the gaps between the tiles.
 	lv_obj_set_event_bubble(tile, true);
 
-	lv_obj_set_flex_flow(tile, LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_flex_align(tile, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-	lv_obj_set_style_pad_gap(tile, 8, 0);
 	lv_obj_set_scrollable(tile, false);
 
 	// The tile artwork keeps its own colours, so unlike the interface glyphs it
@@ -89,9 +143,8 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int width, int h
 	lv_obj_t *label = lv_label_create(tile);
 	lv_label_set_text(label, tr(entry->label));
 	lv_obj_add_style(label, &theme_style_text, 0);
-	lv_obj_set_style_text_font(label, &font_ui_24_bold, 0);
-	lv_obj_set_width(label, lv_pct(100));
-	lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+
+	lay_out_tile(tile, width, height);
 
 	if (entry->target) {
 		lv_obj_add_event_cb(tile, switch_screen_cb, LV_EVENT_CLICKED, *entry->target);
@@ -104,6 +157,14 @@ static void add_tile(lv_obj_t *grid, const grid_entry_t *entry, int width, int h
 	}
 }
 
+static void tile_size(gui_config_t *cfg, int columns, int rows, bool clear_corner_buttons, int *w, int *h) {
+	int top = clear_corner_buttons ? settingsrow_content_top(cfg) : cfg->top_bar_height;
+	int usable_w = cfg->screen_width - (2 * cfg->padding);
+	int usable_h = (cfg->screen_height - top) - (2 * cfg->padding);
+	*w = (usable_w - (columns - 1) * GRID_GAP) / columns;
+	*h = (usable_h - (rows - 1) * GRID_GAP) / rows;
+}
+
 void gridpage_set_entries(lv_obj_t *grid, gui_config_t *cfg, const grid_entry_t *entries, int count, int columns,
 						  int rows, bool clear_corner_buttons) {
 	if (!grid) {
@@ -111,15 +172,45 @@ void gridpage_set_entries(lv_obj_t *grid, gui_config_t *cfg, const grid_entry_t 
 	}
 	lv_obj_clean(grid);
 
-	int top = clear_corner_buttons ? settingsrow_content_top(cfg) : cfg->top_bar_height;
-	int usable_w = cfg->screen_width - (2 * cfg->padding);
-	int usable_h = (cfg->screen_height - top) - (2 * cfg->padding);
-
-	int tile_w = (usable_w - (columns - 1) * GRID_GAP) / columns;
-	int tile_h = (usable_h - (rows - 1) * GRID_GAP) / rows;
-
+	int tile_w, tile_h;
+	tile_size(cfg, columns, rows, clear_corner_buttons, &tile_w, &tile_h);
 	for (int i = 0; i < count; i++) {
 		add_tile(grid, &entries[i], tile_w, tile_h);
+	}
+}
+
+// Every grid this file has built, laid out for the theme now in force.
+static void relayout_grids(void) {
+	for (int g = 0; g < grid_count; g++) {
+		lv_obj_t *grid = grids[g].grid;
+		lv_obj_set_style_pad_gap(grid, theme_is_mono() ? 0 : GRID_GAP, 0);
+		int tile_w, tile_h;
+		tile_size(grids[g].cfg, grids[g].columns, grids[g].rows, grids[g].clear_corner_buttons, &tile_w, &tile_h);
+		uint32_t n = lv_obj_get_child_count(grid);
+		for (uint32_t i = 0; i < n; i++) {
+			lv_obj_t *tile = lv_obj_get_child(grid, (int32_t)i);
+			// The scan panel and anything else a page put on its grid are left
+			// alone: only what add_tile() made has the two children.
+			if (lv_obj_check_type(tile, &lv_button_class) && lv_obj_get_child_count(tile) == 2) {
+				lay_out_tile(tile, tile_w, tile_h);
+			}
+		}
+	}
+}
+
+static void remember_grid(lv_obj_t *grid, gui_config_t *cfg, int columns, int rows, bool clear_corner_buttons) {
+	static bool registered;
+	if (!registered) {
+		theme_register_refresh(relayout_grids);
+		registered = true;
+	}
+	if (grid_count < MAX_GRIDS) {
+		grids[grid_count].grid = grid;
+		grids[grid_count].cfg = cfg;
+		grids[grid_count].columns = columns;
+		grids[grid_count].rows = rows;
+		grids[grid_count].clear_corner_buttons = clear_corner_buttons;
+		grid_count++;
 	}
 }
 
@@ -136,7 +227,7 @@ lv_obj_t *gridpage_build(lv_obj_t *screen, gui_config_t *cfg, const grid_entry_t
 	lv_obj_set_style_border_width(grid, 0, 0);
 	lv_obj_set_style_radius(grid, 0, 0);
 	lv_obj_set_style_pad_all(grid, cfg->padding, 0);
-	lv_obj_set_style_pad_gap(grid, GRID_GAP, 0);
+	lv_obj_set_style_pad_gap(grid, theme_is_mono() ? 0 : GRID_GAP, 0);
 	lv_obj_set_scrollable(grid, false);
 
 	lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
@@ -147,6 +238,7 @@ lv_obj_t *gridpage_build(lv_obj_t *screen, gui_config_t *cfg, const grid_entry_t
 	lv_obj_set_flex_align(grid, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
 
 	gridpage_set_entries(grid, cfg, entries, count, columns, rows, clear_corner_buttons);
+	remember_grid(grid, cfg, columns, rows, clear_corner_buttons);
 
 	// The player can be pulled in from any tiled page.
 	player_sheet_attach_drag(grid, true);

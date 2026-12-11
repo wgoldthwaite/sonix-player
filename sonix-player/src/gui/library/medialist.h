@@ -26,6 +26,10 @@ extern lv_obj_t *medialist_albums_screen;
 
 void medialist_init(gui_config_t *cfg);
 
+// The volume keys scrolling the list on screen (gui_notify_scroll): -1 up,
+// 1 down, 0 stop. Nothing when no list is showing.
+void medialist_key_scroll(int dir);
+
 // Whether tapping an artist or a genre opens its records or its tracks. On by
 // default; Music > Library turns it off, and an artist or genre page is
 // then a flat list of tracks (an artist's with the album grouping on the corner

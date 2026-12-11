@@ -111,6 +111,16 @@ void gui_notify_key(gui_key_t key);
 // on screen.
 void gui_notify_volume(int percent);
 
+// The volume keys as a scroll wheel. While a library list is on screen --
+// albums, artists, tracks, playlists -- the keys scroll it instead of moving
+// the volume: medialist.c keeps gui_volume_scrolls() up to date, and the key
+// thread asks it on every press. `dir` is -1 to scroll up, 1 down, 0 to stop
+// (the key let go). The scroll starts on the press, with no wait, and speeds
+// up the longer the key is held.
+bool gui_volume_scrolls(void);
+void gui_set_volume_scrolls(bool on);
+void gui_notify_scroll(int dir);
+
 // The power key was held down.
 void gui_notify_power_menu(void);
 

@@ -338,6 +338,14 @@ void alsa_wait_output_reinit(void) {
 }
 
 int alsa_set_control(const char *name, long value) {
+#ifdef HOST_BUILD
+	// The simulator's card 0 is the computer's, whose controls have other
+	// names and other ranges: a value meant for the R1's DAC must not land on
+	// them.
+	(void)name;
+	(void)value;
+	return 0;
+#endif
 	snd_ctl_t *ctl;
 	snd_ctl_elem_id_t *id;
 	snd_ctl_elem_value_t *elem;

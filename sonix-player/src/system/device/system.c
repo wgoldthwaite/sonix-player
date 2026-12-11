@@ -1530,6 +1530,17 @@ static bool key_seeks_held(int code, bool headset) {
 
 static void run_mapped_action(keymap_button_t button);
 
+// The volume keys as a scroll wheel (gui.h): which way this press scrolls the
+// list on screen, or 0 when it is a volume key like any other. Decided on the
+// press and kept for the whole hold, whatever the screen does meanwhile.
+static int volume_scroll_dir(int code, bool headset) {
+	if (headset || code < 0 || !gui_volume_scrolls() || !power_screen_is_on()) {
+		return 0;
+	}
+	keymap_action_t action = effective_action(keymap_button_for_code(code));
+	return action == KEYMAP_ACTION_VOLUME_UP ? -1 : action == KEYMAP_ACTION_VOLUME_DOWN ? 1 : 0;
+}
+
 static void repeat_held(int code, bool headset) {
 	if (headset) {
 		apply_volume_step(code);
@@ -1697,6 +1708,8 @@ static void *input_thread_func(void *arg) {
 	uint32_t dbl_until = 0;
 	// The held key has already repeated its action: its release is not a click.
 	bool held_repeated = false;
+	// The held key is scrolling a list: no volume, no repeat, a stop on release.
+	bool scrolling = false;
 
 	for (;;) {
 		// The deadline is whatever the held key is waiting for; with nothing
@@ -1704,7 +1717,7 @@ static void *input_thread_func(void *arg) {
 		int timeout = -1;
 		uint32_t now = now_ms();
 
-		if (key_repeats_held(held, info->headset)) {
+		if (!scrolling && key_repeats_held(held, info->headset)) {
 			timeout = (int)(next_repeat > now ? next_repeat - now : 0);
 		} else if (held == KEY_POWER && !long_press_done) {
 			uint32_t due = held_since + POWER_LONG_PRESS_MS;
@@ -1758,7 +1771,7 @@ static void *input_thread_func(void *arg) {
 			bool suppressed = combo_active();
 
 			// The wait may have ended for another deadline than the held key's.
-			if (key_repeats_held(held, info->headset)) {
+			if (!scrolling && key_repeats_held(held, info->headset)) {
 				if ((int32_t)(now - next_repeat) < 0) {
 					continue;
 				}
@@ -1882,6 +1895,10 @@ static void *input_thread_func(void *arg) {
 				deferred = true;
 			} else if (seeks) {
 				deferred = true;
+			} else if (volume_scroll_dir(ev.code, info->headset)) {
+				// Straight away, on the press: the scroll is the feedback.
+				scrolling = true;
+				gui_notify_scroll(volume_scroll_dir(ev.code, info->headset));
 			} else if (!info->headset && ev.code == KEY_VOLUMEDOWN && key_lock_gesture_armed()) {
 				// Possibly the first half of the lock gesture, with power to
 				// follow: what it does on its own waits for the release, or
@@ -1930,6 +1947,10 @@ static void *input_thread_func(void *arg) {
 				// to where the thumb ran to, in a single seek.
 				if (seeked) {
 					device_state_scrub_commit();
+				}
+				if (scrolling) {
+					gui_notify_scroll(0);
+					scrolling = false;
 				}
 				held = -1;
 				long_press_done = false;

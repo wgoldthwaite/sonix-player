@@ -10,6 +10,7 @@
 #include "lvgl/lvgl.h"
 #include "lvgl/src/display/lv_display_private.h"
 
+#include "src/gui/fonts/pixfont.h"
 #include "src/system/core/config.h"
 #include "src/system/core/lang.h"
 
@@ -43,6 +44,12 @@
 
 static const char *const FONT_DEFAULT_FILES[] = FACE_FILES("default");
 static const char *const FONT_BOLD_FILES[] = FACE_FILES("bold");
+
+// The mono theme's faces are not files: LanaPixel and Square Dot are bitmaps
+// built into the player (pixfont.h), drawn at a whole multiple of their pixels.
+// LanaPixel has the Latin, Greek and Cyrillic letters and the kana; the main
+// face behind it answers the rest, the kanji and Hangul among them, so in mono
+// the Japanese face sits out.
 
 // The scripts MiSans has no letters for, one face each, chained behind the
 // main face so they only answer for what it lacks. The bold file is optional:
@@ -109,11 +116,14 @@ lv_font_t font_ui_32;
 lv_font_t font_ui_36_bold;
 lv_font_t font_ui_64_bold;
 lv_font_t font_ui_72;
+lv_font_t font_mono_dots;
+lv_font_t font_ui_bar;
 
 typedef struct {
 	lv_font_t *font;
 	int size;
 	bool bold;
+	bool bar; // the status bar's: the small step in mono
 } ui_font_t;
 
 static const ui_font_t ui_fonts[] = {
@@ -121,7 +131,7 @@ static const ui_font_t ui_fonts[] = {
 	{&font_ui_20, 20, false}, {&font_ui_22, 22, false}, {&font_ui_24, 24, false},
 	{&font_ui_26, 26, false}, {&font_ui_28, 28, false}, {&font_ui_32, 32, false},
 	{&font_ui_72, 72, false}, {&font_ui_20_bold, 20, true}, {&font_ui_22_bold, 22, true}, {&font_ui_24_bold, 24, true}, {&font_ui_36_bold, 36, true},
-	{&font_ui_64_bold, 64, true},
+	{&font_ui_64_bold, 64, true}, {&font_ui_bar, 24, false, true},
 };
 
 #define UI_FONT_COUNT (sizeof(ui_fonts) / sizeof(ui_fonts[0]))
@@ -144,8 +154,31 @@ static const text_step_t LARGE_STEPS[] = {
 };
 
 static bool large_text;
+static bool mono;
 
-static int drawn_size(int size, bool large) {
+// LanaPixel is eight pixels to the em, so it is only sharp at multiples of 8.
+// Two steps carry the interface: the body sizes (24 and up) land on three
+// times the bitmap, the size of the iPod theme's menus on this panel; the
+// secondary lines and small print on twice it. Large text moves the small
+// print up to the body step. The big numbers and letters get what fits them.
+static int mono_size(int size, bool large) {
+	if (size >= 72) {
+		return 72;
+	}
+	if (size >= 64) {
+		return 64;
+	}
+	if (size >= 32) {
+		return 32;
+	}
+	return size >= 24 || large ? 24 : 16;
+}
+
+static int drawn_size(const ui_font_t *ui, bool large) {
+	int size = ui->size;
+	if (mono) {
+		return ui->bar ? 16 : mono_size(size, large);
+	}
 	if (!large) {
 		return size;
 	}
@@ -159,12 +192,12 @@ static int drawn_size(int size, bool large) {
 
 bool fonts_large_text(void) { return large_text; }
 
-// The two sets of fonts, normal and large, each built the first time it is
-// needed and then kept: switching back and forth copies one set into the
-// objects above and opens nothing. A size the large set does not change is
-// the normal set's font, not a second copy of it.
-static lv_font_t sets[2][UI_FONT_COUNT];
-static bool set_built[2];
+// The four sets of fonts, regular or mono and normal or large, each built the
+// first time it is needed and then kept: switching back and forth copies one
+// set into the objects above and opens nothing. A size the large set does not
+// change is the normal set's font, not a second copy of it.
+static lv_font_t sets[2][2][UI_FONT_COUNT];
+static bool set_built[2][2];
 
 static const char *regular_file;
 static const char *bold_file;
@@ -237,6 +270,15 @@ static lv_font_t *open_chain(const ui_font_t *ui, int size) {
 	// The face this size draws from. The bold heading font uses the bold
 	// file when the firmware has one; the regular stands in otherwise,
 	// which reads fine at heading sizes even if it is not actually heavier.
+	lv_font_t *pixel = NULL;
+	if (mono) {
+		// Eight LanaPixel pixels to the em: the size is a multiple of 8.
+		pixel = pixfont_create(&pixfont_lana, size / 8, ui->bold ? PIXFONT_BOLD : PIXFONT_PLAIN);
+		if (!pixel) {
+			return NULL;
+		}
+	}
+
 	lv_font_t *head = NULL;
 	if (ui->bold && bold_file) {
 		head = open_face(bold_file, size);
@@ -253,10 +295,10 @@ static lv_font_t *open_chain(const ui_font_t *ui, int size) {
 	lv_font_t *tail = head;
 
 	lv_font_t *rodin = NULL;
-	if (ui->bold && japanese.bold) {
+	if (!mono && ui->bold && japanese.bold) {
 		rodin = open_face(japanese.bold, size);
 	}
-	if (!rodin && japanese.regular) {
+	if (!mono && !rodin && japanese.regular) {
 		rodin = open_face(japanese.regular, size);
 	}
 	if (rodin) {
@@ -286,6 +328,13 @@ static lv_font_t *open_chain(const ui_font_t *ui, int size) {
 		}
 	}
 
+	// In mono the pixel face answers first, and the chain above stands behind
+	// it for what it does not have.
+	if (pixel) {
+		pixel->fallback = head;
+		head = pixel;
+	}
+
 	// The main face again, answering everything: the kanji Rodin lacks.
 	if (rodin) {
 		lv_font_t *again = NULL;
@@ -302,27 +351,41 @@ static lv_font_t *open_chain(const ui_font_t *ui, int size) {
 	return head;
 }
 
-// Fills sets[large]. The heap fonts FreeType creates are kept on purpose:
-// their dsc is what the copies draw through.
+// Fills sets[mono][large]. The heap fonts FreeType creates are kept on
+// purpose: their dsc is what the copies draw through.
 static bool build_set(bool large) {
-	if (set_built[large]) {
+	if (set_built[mono][large]) {
 		return true;
 	}
 	for (size_t i = 0; i < UI_FONT_COUNT; i++) {
 		const ui_font_t *ui = &ui_fonts[i];
-		int size = drawn_size(ui->size, large);
-		if (size == ui->size && set_built[!large] && drawn_size(ui->size, !large) == size) {
-			sets[large][i] = sets[!large][i];
+		int size = drawn_size(ui, large);
+		if (set_built[mono][!large] && drawn_size(ui, !large) == size) {
+			sets[mono][large][i] = sets[mono][!large][i];
 			continue;
 		}
 		lv_font_t *head = open_chain(ui, size);
 		if (!head) {
 			return false;
 		}
-		sets[large][i] = *head;
+		sets[mono][large][i] = *head;
 	}
-	set_built[large] = true;
+	set_built[mono][large] = true;
 	return true;
+}
+
+// The dot face, once: six pixels to a dot, the iPod's four at the R1's
+// density and a little over, since the title is what the page is about. What
+// it lacks comes from font_ui_28, whatever that is drawn in.
+static void fill_dots(void) {
+	static lv_font_t *dots;
+	if (mono && !dots) {
+		dots = pixfont_create(&pixfont_dots, 6, PIXFONT_DOTS);
+		if (dots) {
+			dots->fallback = &font_ui_28;
+		}
+	}
+	font_mono_dots = mono && dots ? *dots : font_ui_32;
 }
 
 bool fonts_init(void) {
@@ -335,6 +398,9 @@ bool fonts_init(void) {
 	japanese.regular = first_present(japanese.regular_files);
 	japanese.bold = first_present(japanese.bold_files);
 	japanese_ui = strcmp(lang_current(), FONTS_JAPANESE_LANGUAGE) == 0;
+	// Read here rather than asked of the theme: the fonts are opened before
+	// theme_init() runs.
+	mono = config_get_bool("ui", "mono_theme", false);
 
 	if (!regular_file) {
 		fprintf(stderr, "fonts: no default.ttf or default.otf in %s or %s\n", FONT_DIR, FONT_DIR_FALLBACK);
@@ -347,8 +413,9 @@ bool fonts_init(void) {
 	}
 	// Fill the static objects the interface points at.
 	for (size_t i = 0; i < UI_FONT_COUNT; i++) {
-		*ui_fonts[i].font = sets[large_text][i];
+		*ui_fonts[i].font = sets[mono][large_text][i];
 	}
+	fill_dots();
 
 	// Records the actual file names, so the log shows which container this
 	// firmware ships.
@@ -368,8 +435,8 @@ bool fonts_init(void) {
 
 	char from[256];
 	snprintf(from, sizeof(from), "%.*s", (int)(basename_of(regular_file) - regular_file - 1), regular_file);
-	fprintf(stderr, "fonts: %d sizes from %s (%s)%s\n", (int)UI_FONT_COUNT, from, summary,
-			large_text ? ", large text" : "");
+	fprintf(stderr, "fonts: %d sizes from %s (%s)%s%s\n", (int)UI_FONT_COUNT, from, summary,
+			large_text ? ", large text" : "", mono ? ", mono" : "");
 	return true;
 }
 
@@ -444,20 +511,22 @@ static void rescale_labels(lv_obj_t *obj, const int32_t *old_line) {
 	}
 }
 
-bool fonts_set_large_text(bool large) {
-	if (large == large_text) {
-		return true;
-	}
+// Puts sets[want_mono][large] in the objects and lays every page out again.
+static bool switch_set(bool want_mono, bool large) {
+	bool was_mono = mono;
+	mono = want_mono;
 	if (!build_set(large)) {
+		mono = was_mono;
 		return false;
 	}
 
 	int32_t old_line[UI_FONT_COUNT];
 	for (size_t i = 0; i < UI_FONT_COUNT; i++) {
 		old_line[i] = lv_font_get_line_height(ui_fonts[i].font);
-		*ui_fonts[i].font = sets[large][i];
+		*ui_fonts[i].font = sets[mono][large][i];
 	}
 	large_text = large;
+	fill_dots();
 
 	// Every screen the display holds, the top and system layers included:
 	// LVGL keeps those in the same list.
@@ -470,7 +539,30 @@ bool fonts_set_large_text(bool large) {
 	for (int i = 0; i < change_callback_count; i++) {
 		change_callbacks[i]();
 	}
+	return true;
+}
+
+bool fonts_set_large_text(bool large) {
+	if (large == large_text) {
+		return true;
+	}
+	if (!switch_set(mono, large)) {
+		return false;
+	}
 	fprintf(stderr, "fonts: %s text\n", large ? "large" : "normal");
+	return true;
+}
+
+bool fonts_mono(void) { return mono; }
+
+bool fonts_set_mono(bool on) {
+	if (on == mono) {
+		return true;
+	}
+	if (!switch_set(on, large_text)) {
+		return false;
+	}
+	fprintf(stderr, "fonts: %s faces\n", on ? "mono" : "regular");
 	return true;
 }
 

@@ -1,5 +1,7 @@
 #include "theme.h"
 
+#include "src/gui/fonts/fonts.h"
+#include "src/gui/shell/monodraw.h"
 #include "src/system/device/bootlogo.h"
 #include "src/system/core/config.h"
 
@@ -49,6 +51,27 @@ static theme_palette_t palette_light = {
 	.accent = LV_COLOR_MAKE(53, 132, 228),
 	.dark = false,
 };
+
+// CrazyBit Mono: white on black and nothing else. Cards are the page itself,
+// so a list reads as lines of text. A pressed card is white (apply_palette) --
+// monodraw turns the text on it black, which is Rockbox's inverse selection
+// bar. surface_pressed is a dark grey instead, because the pages also paint
+// their unselected buttons and the off switches with it. Secondary text is the
+// one light grey, for the lines Rockbox would set in its smaller font.
+static theme_palette_t palette_mono = {
+	.screen_bg = LV_COLOR_MAKE(0, 0, 0),
+	.surface = LV_COLOR_MAKE(0, 0, 0),
+	.surface_pressed = LV_COLOR_MAKE(64, 64, 64),
+	.panel = LV_COLOR_MAKE(0, 0, 0),
+	.cover_bg = LV_COLOR_MAKE(0, 0, 0),
+	.text_primary = LV_COLOR_MAKE(255, 255, 255),
+	.text_secondary = LV_COLOR_MAKE(170, 170, 170),
+	.accent = LV_COLOR_MAKE(255, 255, 255),
+	.dark = true,
+};
+
+// Mono is on. Kept apart from dark_selected, which it leaves alone.
+static bool mono_selected;
 
 // Whether the dark preset is the chosen one, kept apart from `active` because
 // with the dynamic tint on `active` points at a derived copy rather than at
@@ -144,8 +167,20 @@ static lv_color_t tint_with(lv_color_t c, lv_color_t accent, float strength) {
 	return lv_color_make(out[0], out[1], out[2]);
 }
 
+// The boot logo follows the theme and the accent (see bootlogo.h); mono has a
+// logo of its own.
+static void follow_bootlogo(void) {
+	bootlogo_follow(active->dark, mono_selected ? BOOTLOGO_ACCENT_MONO : accent_index);
+}
+
 // Points `active` at the chosen preset, or at a tinted copy of it.
 static void rebuild_active(void) {
+	// Mono has no hue to borrow, and takes no tint.
+	if (mono_selected) {
+		active = &palette_mono;
+		return;
+	}
+
 	theme_palette_t *base = dark_selected ? &palette_dark : &palette_light;
 
 	if (!dynamic_tint) {
@@ -174,7 +209,8 @@ static void apply_palette(void) {
 	lv_style_set_bg_color(&theme_style_card, active->surface);
 	lv_style_set_text_color(&theme_style_card, active->text_primary);
 
-	lv_style_set_bg_color(&theme_style_card_pressed, active->surface_pressed);
+	lv_style_set_bg_color(&theme_style_card_pressed,
+						  mono_selected ? lv_color_white() : active->surface_pressed);
 
 	lv_style_set_text_color(&theme_style_text, active->text_primary);
 	lv_style_set_text_color(&theme_style_text_dim, active->text_secondary);
@@ -235,11 +271,14 @@ void theme_init(void) {
 
 	dynamic_tint = config_get_bool("ui", "dynamic_tint", false);
 
+	mono_selected = config_get_bool("ui", "mono_theme", false);
+	monodraw_init();
+
 	rebuild_active();
 	apply_palette();
 
 	// The marker on the flash may be missing or older than these settings.
-	bootlogo_follow(active->dark, accent_index);
+	follow_bootlogo();
 }
 
 void theme_apply_slider_knob(lv_obj_t *slider) {
@@ -279,11 +318,19 @@ const theme_palette_t *theme(void) { return active; }
 bool theme_is_dark(void) { return active->dark; }
 
 void theme_set_dark(bool dark) {
+	if (mono_selected) {
+		dark_selected = dark;
+		config_set_bool("ui", "dark_theme", dark);
+		theme_set_mono(false);
+		return;
+	}
 	if (active->dark == dark) {
 		return;
 	}
 	theme_toggle();
 }
+
+bool theme_is_mono(void) { return mono_selected; }
 
 // Which palette the pages on screen were last walked for.
 //
@@ -382,8 +429,7 @@ void theme_toggle(void) {
 	config_set_bool("ui", "dark_theme", active->dark);
 	config_save();
 
-	// The boot logo follows the theme and the accent; see bootlogo.h.
-	bootlogo_follow(active->dark, accent_index);
+	follow_bootlogo();
 
 	refresh_all();
 }
@@ -401,9 +447,32 @@ void theme_set_accent(int index) {
 	config_set_int("ui", "accent", index);
 	config_save();
 
-	bootlogo_follow(active->dark, accent_index);
+	follow_bootlogo();
 
 	refresh_all();
+}
+
+void theme_set_mono(bool on) {
+	if (mono_selected == on) {
+		return;
+	}
+	mono_selected = on;
+	rebuild_active();
+	apply_palette();
+
+	config_set_bool("ui", "mono_theme", on);
+	config_save();
+	follow_bootlogo();
+
+	// The pixel faces come and go with it; the fonts lay the pages out again
+	// before the colours are walked.
+	fonts_set_mono(on);
+	refresh_all();
+	// Squared corners and the inverted presses are drawn, not styled: what is
+	// on screen is drawn again rather than refreshed.
+	lv_obj_invalidate(lv_screen_active());
+	lv_obj_invalidate(lv_layer_top());
+	lv_obj_invalidate(lv_layer_sys());
 }
 
 bool theme_dynamic_tint(void) { return dynamic_tint; }

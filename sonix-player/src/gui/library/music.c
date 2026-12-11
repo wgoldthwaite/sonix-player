@@ -127,8 +127,16 @@ static void order_load(void) {
 	order_loaded = true;
 	in_use_n = 0;
 	hidden_n = 0;
-	in_use_n = parse_list(config_get("music", "tiles", ""), in_use);
-	hidden_n = parse_list(config_get("music", "tiles_hidden", ""), hidden);
+	const char *tiles = config_get("music", "tiles", "");
+	const char *tiles_hidden = config_get("music", "tiles_hidden", "");
+	// Never arranged: the four this player is used with, and the rest put
+	// away, where Rearrange main page can bring them back.
+	if (!tiles[0] && !tiles_hidden[0]) {
+		tiles = "all,albums,artists,playlists";
+		tiles_hidden = "album_artists,genres,years,favourites,most_played,browse";
+	}
+	in_use_n = parse_list(tiles, in_use);
+	hidden_n = parse_list(tiles_hidden, hidden);
 	// Whatever neither list names is in use, at the end, in the usual order.
 	for (int i = 0; i < MUSIC_TILE_COUNT; i++) {
 		if (!listed(in_use, in_use_n, (music_tile_t)i) && !listed(hidden, hidden_n, (music_tile_t)i)) {

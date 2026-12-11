@@ -114,8 +114,9 @@
  * unused widget is still carried. Switching off one that is used fails to link.
  *
  * Kept on: arc (the AirPods battery rings), bar, button, chart (the parametric
- * equaliser's curve), image, label, roller (the date and time page), slider,
- * switch, textarea, flex, and the default theme. */
+ * equaliser's curve), image, label, line (the mono theme's dotted volume and
+ * progress lines), roller (the date and time page), slider, switch, textarea,
+ * flex, and the default theme. */
 #define LV_USE_ARCLABEL 0
 
 #define LV_USE_ANIMIMG 0
@@ -125,7 +126,7 @@
 #define LV_USE_IMAGEBUTTON 0
 #define LV_USE_KEYBOARD 0
 #define LV_USE_LED 0
-#define LV_USE_LINE 0
+#define LV_USE_LINE 1
 #define LV_USE_LIST 0
 #define LV_USE_MENU 0
 #define LV_USE_MSGBOX 0

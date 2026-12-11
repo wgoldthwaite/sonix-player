@@ -12,6 +12,7 @@
 #include "src/gui/nowplaying/chapters.h"
 #include "src/gui/nowplaying/cover.h"
 #include "src/gui/nowplaying/coverloader.h"
+#include "src/gui/nowplaying/monowps.h"
 #include "src/gui/nowplaying/lyricsearch.h"
 #include "src/gui/library/medialist.h"
 #include "src/gui/fonts/fonts.h"
@@ -3572,6 +3573,7 @@ static void refresh_now_playing(void) {
 		// The artwork is the station's own icon, downloaded when it started.
 		// An empty path simply leaves the radio placeholder up.
 		refresh_cover(state.live_cover);
+		monowps_update(&state, lv_label_get_text(format_label));
 		return;
 	}
 
@@ -3592,6 +3594,7 @@ static void refresh_now_playing(void) {
 	lyrics_request(&state);
 
 	refresh_cover(file);
+	monowps_update(&state, lv_label_get_text(format_label));
 }
 
 // The parts of the now-playing display a live stream changes while it runs:
@@ -4253,6 +4256,8 @@ static void update_progress(void) {
 	// the power menu and the automatic shutdown have to do the same thing on
 	// their way out, and neither of them comes through here.
 	device_state_remember_note();
+
+	monowps_update(&state, lv_label_get_text(format_label));
 }
 
 static void play_btn_event_cb(lv_event_t *e) {
@@ -5705,6 +5710,9 @@ void player_init(gui_config_t *cfg) {
 	apply_layout();
 
 	theme_register_refresh(player_refresh_theme);
+
+	// The mono theme's page, over everything above.
+	monowps_init(player_screen, cfg);
 }
 
 

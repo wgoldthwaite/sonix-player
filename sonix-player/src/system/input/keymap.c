@@ -75,6 +75,14 @@ bool keymap_double_enabled(void) {
 	return double_button < KEYMAP_BTN_COUNT && double_action != KEYMAP_ACTION_NONE;
 }
 
+void keymap_default_double(keymap_button_t button, keymap_action_t action) {
+	if (config_get("keys", "double_button", NULL) || config_get("keys", "double_action", NULL)) {
+		return;
+	}
+	double_button = button;
+	double_action = action;
+}
+
 void keymap_set_double(keymap_button_t button, keymap_action_t action) {
 	if (button < 0 || button > KEYMAP_BTN_COUNT || action < 0 || action >= KEYMAP_ACTION_COUNT) {
 		return;

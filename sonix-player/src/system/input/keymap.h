@@ -69,6 +69,10 @@ void keymap_set_double(keymap_button_t button, keymap_action_t action);
 // Whether the double click is on: a button and an action other than none.
 bool keymap_double_enabled(void);
 
+// The double click to use while none has ever been chosen: in memory only, so
+// a choice made on the Buttons page -- "nothing" included -- always wins.
+void keymap_default_double(keymap_button_t button, keymap_action_t action);
+
 // The action's name, in the source's Italian like every other string here; it
 // passes through tr() where it is drawn.
 const char *keymap_action_name(keymap_action_t action);

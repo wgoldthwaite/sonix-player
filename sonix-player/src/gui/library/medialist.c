@@ -4903,6 +4903,98 @@ static panel_t *panel_on_screen(void) {
 	return NULL;
 }
 
+// ---------------------------------------------------------------------------
+// The volume keys as a scroll wheel (gui.h)
+//
+// The key thread asks gui_volume_scrolls() on every press, so the flag has to
+// be true exactly while a list is what the keys would be scrolling: one of
+// these screens on top and the player sheet closed. The key thread adds the
+// last condition itself, the screen being lit: a dark screen gives the keys
+// back to the volume -- in a pocket that is what they are for -- and this
+// watch sleeps through standby.
+//
+// The scroll moves at a speed rather than in steps, and the speed climbs with
+// the time held: slow enough at first to stop on the row wanted, fast enough
+// after a couple of seconds to cross a long library.
+// ---------------------------------------------------------------------------
+#define KEY_SCROLL_FRAME_MS 16
+#define KEY_SCROLL_START_PX_S 450.0f // the speed the moment the key goes down
+#define KEY_SCROLL_MAX_PX_S 7000.0f
+#define KEY_SCROLL_FIRST_PX 24		 // moved at once, so the press shows on the press
+
+static panel_t *panel_on_screen(void);
+
+static lv_timer_t *key_scroll_timer;
+static int key_scroll_dir;
+static uint32_t key_scroll_since;
+static uint32_t key_scroll_last;
+static float key_scroll_carry; // the part of a pixel not yet moved
+
+static void volume_scroll_watch_cb(lv_timer_t *timer) {
+	(void)timer;
+	panel_t *p = panel_on_screen();
+	gui_set_volume_scrolls(p && !player_sheet_is_open() && !lv_obj_is_hidden(p->list));
+}
+
+// Moves the list by up to `px` in the held direction; false at the end.
+static bool key_scroll_move(panel_t *p, int px) {
+	int32_t room = key_scroll_dir < 0 ? lv_obj_get_scroll_top(p->list) : lv_obj_get_scroll_bottom(p->list);
+	if (room <= 0) {
+		return false;
+	}
+	if (px > room) {
+		px = room;
+	}
+	// A positive dy brings the content down, which is scrolling up.
+	lv_obj_scroll_by(p->list, 0, key_scroll_dir < 0 ? px : -px, LV_ANIM_OFF);
+	return true;
+}
+
+static void key_scroll_tick_cb(lv_timer_t *timer) {
+	(void)timer;
+	panel_t *p = panel_on_screen();
+	if (!p || !key_scroll_dir) {
+		medialist_key_scroll(0);
+		return;
+	}
+	uint32_t now = lv_tick_get();
+	float held = (float)(now - key_scroll_since) / 1000.0f;
+	// Doubling roughly every second for the first few: t^2 under a cap.
+	float speed = KEY_SCROLL_START_PX_S * (1.0f + 1.5f * held * held);
+	if (speed > KEY_SCROLL_MAX_PX_S) {
+		speed = KEY_SCROLL_MAX_PX_S;
+	}
+	key_scroll_carry += speed * (float)(now - key_scroll_last) / 1000.0f;
+	key_scroll_last = now;
+	int px = (int)key_scroll_carry;
+	if (px > 0) {
+		key_scroll_carry -= (float)px;
+		key_scroll_move(p, px);
+	}
+}
+
+void medialist_key_scroll(int dir) {
+	if (!dir) {
+		key_scroll_dir = 0;
+		if (key_scroll_timer) {
+			lv_timer_delete(key_scroll_timer);
+			key_scroll_timer = NULL;
+		}
+		return;
+	}
+	panel_t *p = panel_on_screen();
+	if (!p) {
+		return;
+	}
+	key_scroll_dir = dir;
+	key_scroll_since = key_scroll_last = lv_tick_get();
+	key_scroll_carry = 0;
+	key_scroll_move(p, KEY_SCROLL_FIRST_PX);
+	if (!key_scroll_timer) {
+		key_scroll_timer = lv_timer_create(key_scroll_tick_cb, KEY_SCROLL_FRAME_MS, NULL);
+	}
+}
+
 // Whether the step back stays on this screen; the swipe-back asks before it
 // draws what is underneath.
 static bool panel_back_peek(void) {
@@ -5322,6 +5414,9 @@ void medialist_init(gui_config_t *cfg) {
 	index_timer = lv_timer_create(index_timer_cb, 200, NULL);
 	lv_timer_pause(index_timer); // nothing to take away until a strip is shown
 	power_pause_in_standby(index_timer);
+	// Whether the volume keys scroll: a page change can come from anywhere,
+	// so it is looked at rather than told.
+	power_pause_in_standby(lv_timer_create(volume_scroll_watch_cb, 100, NULL));
 	theme_register_refresh(index_theme_refresh);
 	theme_register_refresh(head_theme_refresh);
 }
