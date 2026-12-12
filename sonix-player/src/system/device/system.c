@@ -21,6 +21,7 @@
 
 #include "src/gui/nowplaying/cover.h"
 #include "src/gui/settings/screensaver.h"
+#include "src/gui/library/blindplay.h"
 #include "src/gui/shell/gui.h"
 #include "src/system/device/sysinfo.h"
 #include "src/system/bluetooth/bluetooth.h"
@@ -1294,7 +1295,7 @@ static bool keys_locked(void) { return key_lock_when_off && key_lock_engaged && 
 
 // ---------------------------------------------------------------------------
 // Key combinations: volume up + power (screenshot), volume down + power (key
-// lock, see above)
+// lock, see above), play + power (blind mode, blindplay.h)
 //
 // The state lives out here under a lock because the keys can arrive on
 // different input nodes, and each node has its own thread: the one seeing the
@@ -1309,9 +1310,12 @@ static pthread_mutex_t combo_lock = PTHREAD_MUTEX_INITIALIZER;
 static bool combo_up_held;
 static bool combo_down_held;
 static bool combo_power_held;
+static bool combo_play_held;
 static bool combo_fired;
 
-static bool combo_key(int code) { return code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN || code == KEY_POWER; }
+static bool combo_key(int code) {
+	return code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN || code == KEY_POWER || code == KEY_PLAYPAUSE;
+}
 
 static bool combo_active(void) {
 	pthread_mutex_lock(&combo_lock);
@@ -1334,11 +1338,14 @@ static bool combo_press(int code) {
 
 	bool fire_screenshot = false;
 	bool fire_lock = false;
+	bool fire_blind = false;
 	pthread_mutex_lock(&combo_lock);
 	if (code == KEY_VOLUMEUP) {
 		combo_up_held = true;
 	} else if (code == KEY_VOLUMEDOWN) {
 		combo_down_held = true;
+	} else if (code == KEY_PLAYPAUSE) {
+		combo_play_held = true;
 	} else {
 		combo_power_held = true;
 	}
@@ -1349,6 +1356,9 @@ static bool combo_press(int code) {
 		} else if (combo_down_held && lock) {
 			combo_fired = true;
 			fire_lock = true;
+		} else if (combo_play_held) {
+			combo_fired = true;
+			fire_blind = true;
 		}
 	}
 	bool active = combo_fired;
@@ -1361,6 +1371,10 @@ static bool combo_press(int code) {
 	if (fire_lock) {
 		key_lock_engaged = !key_lock_engaged;
 		printf("input: volume down + power -> keys %s\n", key_lock_engaged ? "locked" : "unlocked");
+	}
+	if (fire_blind) {
+		printf("input: power + play -> blind mode\n");
+		blindplay_toggle();
 	}
 	return active;
 }
@@ -1376,17 +1390,67 @@ static bool combo_release(int code) {
 		combo_up_held = false;
 	} else if (code == KEY_VOLUMEDOWN) {
 		combo_down_held = false;
+	} else if (code == KEY_PLAYPAUSE) {
+		combo_play_held = false;
 	} else {
 		combo_power_held = false;
 	}
 	bool consumed = combo_fired;
 	// Rearm only with all of them back up: releasing one and pressing it again
 	// must not fire the combination by itself.
-	if (!combo_up_held && !combo_down_held && !combo_power_held) {
+	if (!combo_up_held && !combo_down_held && !combo_power_held && !combo_play_held) {
 		combo_fired = false;
 	}
 	pthread_mutex_unlock(&combo_lock);
 	return consumed;
+}
+
+// ---------------------------------------------------------------------------
+// Blind mode (blindplay.h): while it is on, the buttons on the case are its
+// own, by what they are rather than by what they were remapped to. A key that
+// went down to blind mode comes up to it too, whether or not the mode is still
+// on by then -- power let go after the mode has ended must not also blank the
+// screen.
+// ---------------------------------------------------------------------------
+
+static uint32_t blind_held; // a bit per blindplay_button_t
+
+static int blind_button_for_code(int code) {
+	switch (code) {
+	case KEY_POWER:
+		return BLINDPLAY_BTN_MORSE;
+	case KEY_VOLUMEUP:
+		return BLINDPLAY_BTN_UP;
+	case KEY_VOLUMEDOWN:
+		return BLINDPLAY_BTN_DOWN;
+	case KEY_PLAYPAUSE:
+		return BLINDPLAY_BTN_PLAY;
+	case KEY_NEXTSONG:
+	case KEY_PREVIOUSSONG:
+		return BLINDPLAY_BTN_BACK;
+	default:
+		return -1;
+	}
+}
+
+// True when blind mode took the event.
+static bool blind_take(const struct input_event *ev) {
+	int b = blind_button_for_code(ev->code);
+	if (b < 0) {
+		return false;
+	}
+	uint32_t bit = 1u << b;
+	if (ev->value == 1 && blindplay_active()) {
+		__atomic_or_fetch(&blind_held, bit, __ATOMIC_ACQ_REL);
+		power_notify_activity();
+		blindplay_button((blindplay_button_t)b, true);
+		return true;
+	}
+	if (ev->value == 0 && (__atomic_fetch_and(&blind_held, ~bit, __ATOMIC_ACQ_REL) & bit)) {
+		blindplay_button((blindplay_button_t)b, false);
+		return true;
+	}
+	return ev->value == 2 && (__atomic_load_n(&blind_held, __ATOMIC_ACQUIRE) & bit);
 }
 
 // From kernel code to the button as it sits in the hand, or KEYMAP_BTN_COUNT
@@ -1444,6 +1508,10 @@ static keymap_action_t effective_action(keymap_button_t button) {
 // How long after the first click of the double-click button a second one still
 // counts, and so how long that button's own action waits.
 #define DOUBLE_CLICK_MS 350
+
+// Three taps of power, each let go within this long of the one before, turn
+// blind mode on (blindplay.h).
+#define POWER_TAP_GAP_MS 500
 
 static bool is_double_button(int code, bool headset) {
 	return !headset && code >= 0 && keymap_double_enabled() && keymap_button_for_code(code) == keymap_double_button();
@@ -1710,6 +1778,13 @@ static void *input_thread_func(void *arg) {
 	bool held_repeated = false;
 	// The held key is scrolling a list: no volume, no repeat, a stop on release.
 	bool scrolling = false;
+	// Taps of power, counted to tell one from three. The first toggles the
+	// screen at once, as it always has; the second waits to see whether a third
+	// is coming, and the third undoes the first and turns blind mode on.
+	int power_taps = 0;
+	uint32_t power_tap_at = 0;		// the last tap's release
+	bool power_tap_pending = false; // the second tap's toggle, held back
+	bool power_screen_before = false;
 
 	for (;;) {
 		// The deadline is whatever the held key is waiting for; with nothing
@@ -1722,6 +1797,13 @@ static void *input_thread_func(void *arg) {
 		} else if (held == KEY_POWER && !long_press_done) {
 			uint32_t due = held_since + POWER_LONG_PRESS_MS;
 			timeout = (int)(due > now ? due - now : 0);
+		}
+		if (power_tap_pending) {
+			uint32_t due = power_tap_at + POWER_TAP_GAP_MS;
+			int tap_wait = (int)(due > now ? due - now : 0);
+			if (timeout < 0 || tap_wait < timeout) {
+				timeout = tap_wait;
+			}
 		}
 
 		// Whichever comes first: the click window can be open with no key down
@@ -1750,6 +1832,13 @@ static void *input_thread_func(void *arg) {
 		if (ready == 0) {
 			// Deadline reached with the key still down.
 			now = now_ms();
+
+			// Two taps and no third: the second does what a tap does.
+			if (power_tap_pending && (int32_t)(now - (power_tap_at + POWER_TAP_GAP_MS)) >= 0) {
+				power_tap_pending = false;
+				power_taps = 0;
+				power_notify_power_button();
+			}
 
 			// No more clicks are coming: the gesture is whatever was counted.
 			if (hook_clicks_expired(&hook, now)) {
@@ -1816,6 +1905,10 @@ static void *input_thread_func(void *arg) {
 			if (ev.value == 1) {
 				printf("input: %s key %d ignored, the device is waking\n", node, ev.code);
 			}
+			continue;
+		}
+
+		if (!info->headset && blind_take(&ev)) {
 			continue;
 		}
 
@@ -1924,8 +2017,21 @@ static void *input_thread_func(void *arg) {
 			bool combo = !info->headset && combo_release(ev.code);
 
 			if (ev.code == KEY_POWER && !long_press_done && !combo) {
-				// Short press: the screen toggle.
-				power_notify_power_button();
+				// Short press: the screen toggle -- or a tap towards three.
+				uint32_t t = now_ms();
+				power_taps = power_taps > 0 && t - power_tap_at <= POWER_TAP_GAP_MS ? power_taps + 1 : 1;
+				power_tap_at = t;
+				if (power_taps == 1) {
+					power_screen_before = power_screen_is_on();
+					power_notify_power_button();
+				} else if (power_taps == 2) {
+					power_tap_pending = true;
+				} else {
+					power_tap_pending = false;
+					power_taps = 0;
+					printf("input: power tapped three times -> blind mode\n");
+					blindplay_enter_from_taps(power_screen_before);
+				}
 			}
 
 			if (ev.code == held) {

@@ -11,12 +11,14 @@
 #   ./sim.sh --script F run without a window, play the script F, quit. One
 #                       command a line: the finger's (tap X Y, press X Y,
 #                       release, drag X1 Y1 X2 Y2 [MS], key K, hold K MS,
-#                       wait MS; a
+#                       down K, up K, wait MS; a
 #                       line may hold several, split by ";"), plus
 #                       "sleep S" and "shot PATH" for a screenshot
 #
-# Mouse = finger, drag = scroll. Keys: p power, u/i volume, n play/pause,
-# b skip (the R1's one track key).
+# Mouse = finger, drag = scroll. The R1's buttons are in a window beside the
+# screen (click to press, right click to hold one down; SONIX_NO_BUTTONS=1
+# leaves it out), or on the keyboard: p power, u/i volume, n play/pause, b next.
+# Hold power and press play for blind mode.
 #
 # Everything the simulator writes (settings, library index, cover cache,
 # playlists) goes to $SIM_HOME/card, never to the real card. Inside a private
@@ -40,7 +42,7 @@ while [[ $# -gt 0 ]]; do
 		--watch) watch=1 ;;
 		--shot) shot="$(realpath -m "$2")"; shift ;;
 		--script) script="$(realpath "$2")"; shift ;;
-		-h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		-h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 		*) echo "unknown option: $1" >&2; exit 2 ;;
 	esac
 	shift

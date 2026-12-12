@@ -1357,6 +1357,11 @@ static snd_pcm_t *open_pcm_device_now(int channels, int sample_rate, int bits_pe
 	// is retried briefly instead of being given up on the first attempt.
 	char device[sizeof(output_pcm)];
 	audio_get_output_device(device, sizeof(device));
+#ifdef HOST_BUILD
+	// The desktop's sound server holds the card, and the device's name for it
+	// is two seconds of EBUSY before the fallback: its default PCM straight away.
+	snprintf(device, sizeof(device), "%s", AUDIO_DEFAULT_PCM);
+#endif
 
 	// bluealsa reports the same race differently. Where a card driver says EBUSY
 	// while the old stream is torn down, the plugin has to re-acquire the A2DP

@@ -68,6 +68,7 @@
 #include "src/system/device/sysinfo.h"
 #include "src/system/net/tls.h"
 #include "src/system/device/system.h"
+#include "src/system/device/hostbuttons.h"
 #include "src/system/device/usb.h"
 #include "src/system/core/utils.h"
 #include "src/system/net/webcgi.h"
@@ -99,6 +100,8 @@ static void host_shot_poll_cb(lv_timer_t *timer) {
 //   key K                   press and release a button by its key (p, u, i,
 //                           b, n, m; see HOST_BUTTONS)
 //   hold K MS               press it, keep it down MS, let go
+//   down K / up K           press a button, or let it go, and carry on: for two
+//                           held at once
 //   wait MS                 do nothing for a while
 //
 // The file is read and removed as a whole; a new one queues behind what is
@@ -165,6 +168,12 @@ static void script_poll_cb(lv_timer_t *timer) {
 				if (code) {
 					script_push_key(code, true, ms);
 					script_push_key(code, false, SCRIPT_STEP_MS);
+				}
+			} else if (strncmp(line, "down ", 5) == 0 || strncmp(line, "up ", 3) == 0) {
+				bool down = line[0] == 'd';
+				int code = host_button_code(line[down ? 5 : 3]);
+				if (code) {
+					script_push_key(code, down, SCRIPT_STEP_MS);
 				}
 			} else if (strncmp(line, "key ", 4) == 0) {
 				int code = host_button_code(line[4]);
@@ -1290,7 +1299,11 @@ static lv_display_t *init_host_display(void) {
 	}
 
 	SDL_AddEventWatch(host_key_watch, NULL);
-	fprintf(stderr, "input: keyboard buttons -- p power, u vol+, i vol-, b prev, n play/pause, m next\n");
+	fprintf(stderr, "input: keyboard buttons -- p power, u vol+, i vol-, n play/pause, b next, m prev\n");
+
+	if (!getenv("SONIX_NO_BUTTONS")) {
+		hostbuttons_open(lv_sdl_window_get_window(disp));
+	}
 
 	return disp;
 }
